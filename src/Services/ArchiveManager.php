@@ -11,10 +11,11 @@ use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Illuminate\Support\Carbon;
 use Eii\DocumentVault\Jobs\ForceDeleteArchivedDocument;
+use Illuminate\Database\QueryException;
 
 class ArchiveManager
 {
-    public function archive(object $document, string $contents, string $type, ?string $filename = null, array $snapshot = [], array $metadata = [], ?int $userId = null): DocumentVersion
+    public function archive(object $document, string $contents, string $type, ?string $filename = null, array $snapshot = [], array $metadata = [], ?int $userId = null, bool $forceRevision = false): DocumentVersion
     {
         if (! method_exists($document, 'getKey') || ! method_exists($document, 'getMorphClass')) throw new InvalidArgumentException('Document must be an Eloquent model.');
         $disk = config('document-vault.disk', 'local');
@@ -30,14 +31,27 @@ class ArchiveManager
             $encryptionMetadata = $result['metadata'];
         }
 
-        return DB::transaction(function () use ($document, $contents, $type, $filename, $snapshot, $metadata, $userId, $disk, $checksum, $encrypted, $encryptionMetadata, $storedContents) {
+        $archive = null;
+        $writtenPath = null;
+
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            try {
+                $version = DB::transaction(function () use ($document, $contents, $type, $filename, $snapshot, $metadata, $userId, $disk, $checksum, $encrypted, $encryptionMetadata, $storedContents, $forceRevision, &$archive, &$writtenPath) {
             $archiveClass = config('document-vault.models.archive', DocumentArchive::class);
             $archive = $archiveClass::query()->where('documentable_type', $document->getMorphClass())->where('documentable_id', $document->getKey())->where('document_type', $type)->lockForUpdate()->first();
             if (! $archive) {
                 $archive = $archiveClass::create(['documentable_type' => $document->getMorphClass(), 'documentable_id' => $document->getKey(), 'document_type' => $type, 'metadata' => []]);
                 $archive = $archiveClass::query()->whereKey($archive->getKey())->lockForUpdate()->first();
             }
-            $latestRevision = $archive->versions()->max('revision');
+
+            $latestRevisionModel = $archive->versions()->orderByDesc('revision')->first();
+            if (! $forceRevision && $latestRevisionModel
+                && is_string($latestRevisionModel->checksum)
+                && hash_equals($latestRevisionModel->checksum, $checksum)) {
+                return $latestRevisionModel;
+            }
+
+            $latestRevision = $archive->versions()->withTrashed()->max('revision');
             $revision = $latestRevision === null ? 0 : ((int) $latestRevision) + 1;
             $generatedAt = now();
             $basePath = trim(config('document-vault.path', 'document-vault'), '/').'/'.Str::slug($type).'/'.$archive->getKey();
@@ -48,6 +62,7 @@ class ArchiveManager
             if (! Storage::disk($disk)->put($path, $storedContents)) {
                 throw new \RuntimeException('Unable to write archived document to the configured storage disk.');
             }
+            $writtenPath = $path;
             $versionClass = config('document-vault.models.version', DocumentVersion::class);
             $version = $versionClass::create([
                 'archive_id' => $archive->getKey(), 'revision' => $revision, 'disk' => $disk, 'file_path' => $path,
@@ -58,6 +73,22 @@ class ArchiveManager
             $archive->forceFill(['latest_version_id' => $version->getKey()])->save();
             return $version;
         });
+                $writtenPath = null;
+                return $version;
+            } catch (\Throwable $e) {
+                if ($writtenPath !== null) {
+                    Storage::disk($disk)->delete($writtenPath);
+                    $writtenPath = null;
+                }
+                if (! ($e instanceof QueryException)
+                    || ! $this->isConcurrentArchiveException($e)
+                    || $attempt === 2) {
+                    throw $e;
+                }
+            }
+        }
+
+        throw new \RuntimeException('Unable to acquire the document archive lock.');
     }
 
     public function latest(object $document, string $type): ?DocumentVersion
@@ -236,5 +267,11 @@ class ArchiveManager
     private function mimeType(string $filename): string
     {
         return match (strtolower(pathinfo($filename, PATHINFO_EXTENSION))) { 'pdf' => 'application/pdf', 'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'doc' => 'application/msword', 'png' => 'image/png', 'jpg', 'jpeg' => 'image/jpeg', default => 'application/octet-stream' };
+    }
+
+    private function isConcurrentArchiveException(QueryException $exception): bool
+    {
+        $message = strtolower($exception->getMessage());
+        return str_contains($message, 'unique') || str_contains($message, 'duplicate') || str_contains($message, 'could not serialize') || str_contains($message, 'deadlock');
     }
 }

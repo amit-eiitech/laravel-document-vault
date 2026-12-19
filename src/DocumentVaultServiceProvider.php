@@ -6,7 +6,7 @@ use Illuminate\Support\ServiceProvider;
 use Eii\DocumentVault\Services\ArchiveManager;
 use Eii\DocumentVault\Services\EncryptionManager;
 use Eii\DocumentVault\Console\Commands\BackfillDocumentsCommand;
-use Eii\DocumentVault\Console\Commands\MakeBackfillResolverCommand;
+use Eii\DocumentVault\Console\Commands\MakeDocumentServiceCommand;
 
 class DocumentVaultServiceProvider extends ServiceProvider
 {
@@ -23,7 +23,7 @@ class DocumentVaultServiceProvider extends ServiceProvider
         if ($this->app->runningInConsole()) {
             $this->commands([
                 BackfillDocumentsCommand::class,
-                MakeBackfillResolverCommand::class,
+                MakeDocumentServiceCommand::class,
             ]);
         }
 

@@ -4,7 +4,7 @@ namespace Eii\DocumentVault\Facades;
 
 use Illuminate\Support\Facades\Facade;
 
-/** @method static \Eii\DocumentVault\Models\DocumentVersion archive(object $document, string $contents, string $type, ?string $filename = null, array $snapshot = [], array $metadata = [], ?int $userId = null) */
+/** @method static \Eii\DocumentVault\Models\DocumentVersion archive(object $document, string $contents, string $type, ?string $filename = null, array $snapshot = [], array $metadata = [], ?int $userId = null, bool $forceRevision = false) */
 /** @method static bool softDeleteArchive(object $document, string $type) */
 /** @method static bool softDeleteRevision(object $document, string $type, int $revision) */
 /** @method static int purgeDeletedVersions(int $olderThanDays) */

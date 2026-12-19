@@ -2,10 +2,10 @@
 
 namespace Eii\DocumentVault\Console\Commands;
 
-use Eii\DocumentVault\Contracts\DocumentBackfillResolver;
 use Eii\DocumentVault\Jobs\BackfillArchivedDocument;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
 
 class BackfillDocumentsCommand extends Command
 {
@@ -14,10 +14,12 @@ class BackfillDocumentsCommand extends Command
         {type : Document type, for example invoice or quotation}
         {--id= : Backfill one model ID}
         {--chunk= : Number of model IDs loaded per batch}
-        {--limit= : Maximum number of models to dispatch}
+        {--limit= : Maximum number of models to process}
         {--queue= : Queue name; omit to use the configured default queue}
-        {--dry-run : Show matching records without generating or dispatching documents}
-        {--force : Archive even when the PDF checksum matches the latest revision}
+        {--service= : Optional fully qualified DocumentService class}
+        {--dry-run : Show matching records without generating or archiving documents}
+        {--force : Archive even when the document checksum matches the latest revision}
+        {--force-revision : Alias for --force}
         {--sync : Generate and archive synchronously}';
 
     protected $description = 'Backfill archived documents for existing models';
@@ -26,24 +28,37 @@ class BackfillDocumentsCommand extends Command
     {
         $modelClass = (string) $this->argument('model');
         $documentType = (string) $this->argument('type');
-        $resolverClass = config("document-vault.backfill.resolvers.{$modelClass}");
 
-        if (! is_string($resolverClass) || ! class_exists($resolverClass)) {
-            $this->error("No backfill resolver is configured for {$modelClass}.");
-
+        if (! class_exists($modelClass)) {
+            $this->error("Model class does not exist: {$modelClass}");
             return self::FAILURE;
         }
 
-        if (! is_subclass_of($modelClass, \Illuminate\Database\Eloquent\Model::class)) {
+        if (! is_subclass_of($modelClass, Model::class)) {
             $this->error("{$modelClass} is not an Eloquent model.");
-
             return self::FAILURE;
         }
 
-        /** @var DocumentBackfillResolver $resolver */
-        $resolver = app($resolverClass);
+        $serviceClass = $this->option('service')
+            ? (string) $this->option('service')
+            : 'App\\Services\\'.class_basename($modelClass).'DocumentService';
+
+        if (! class_exists($serviceClass)) {
+            $this->error("DocumentService class does not exist: {$serviceClass}");
+            return self::FAILURE;
+        }
+
+        try {
+            app($serviceClass);
+        } catch (\Throwable $exception) {
+            $this->error("Unable to resolve {$serviceClass}: {$exception->getMessage()}");
+            return self::FAILURE;
+        }
+
+        /** @var Model $modelInstance */
+        $modelInstance = new $modelClass;
         /** @var Builder $query */
-        $query = $resolver->query();
+        $query = $modelClass::query();
 
         if ($this->option('id') !== null) {
             $query->whereKey($this->option('id'));
@@ -51,27 +66,41 @@ class BackfillDocumentsCommand extends Command
 
         $chunkSize = max(1, (int) ($this->option('chunk') ?: config('document-vault.backfill.chunk', 100)));
         $limit = $this->option('limit') !== null ? max(0, (int) $this->option('limit')) : null;
-        $processed = 0;
+        $total = 0;
+        $archived = 0;
+        $skipped = 0;
+        $failed = 0;
         $dispatched = 0;
+        $forceRevision = (bool) ($this->option('force') || $this->option('force-revision'));
 
-        $query->orderBy((new $modelClass)->getQualifiedKeyName())->chunkById($chunkSize, function ($models) use (
-            &$processed,
+        if ($limit === 0) {
+            $this->warn('The backfill limit is zero. No records were processed.');
+            $this->reportSummary(0, 0, 0, 0, 0);
+            return self::SUCCESS;
+        }
+
+        $query->orderBy($modelInstance->getQualifiedKeyName())->chunkById($chunkSize, function ($models) use (
+            &$total,
+            &$archived,
+            &$skipped,
+            &$failed,
             &$dispatched,
             $limit,
             $modelClass,
             $documentType,
-            $resolverClass,
+            $serviceClass,
+            $forceRevision,
+            $modelInstance,
         ): bool {
             foreach ($models as $model) {
-                if ($limit !== null && $processed >= $limit) {
+                if ($limit !== null && $total >= $limit) {
                     return false;
                 }
 
-                $processed++;
+                $total++;
 
                 if ($this->option('dry-run')) {
                     $this->line("DRY RUN: {$modelClass} #{$model->getKey()}");
-
                     continue;
                 }
 
@@ -79,36 +108,55 @@ class BackfillDocumentsCommand extends Command
                     modelClass: $modelClass,
                     modelId: $model->getKey(),
                     documentType: $documentType,
-                    resolverClass: $resolverClass,
-                    force: (bool) $this->option('force'),
+                    serviceClass: $serviceClass,
+                    forceRevision: $forceRevision,
                 );
 
                 if ($this->option('sync')) {
-                    dispatch_sync($job);
-                } else {
+                    try {
+                        $result = dispatch_sync($job);
+                        if (($result['status'] ?? null) === 'skipped') {
+                            $skipped++;
+                        } elseif (($result['status'] ?? null) === 'archived') {
+                            $archived++;
+                        } else {
+                            $failed++;
+                        }
+                    } catch (\Throwable $exception) {
+                        $failed++;
+                        $this->error("Failed {$modelClass} #{$model->getKey()}: {$exception->getMessage()}");
+                    }
+                    continue;
+                }
+
+                try {
                     if ($this->option('queue')) {
                         $job->onQueue((string) $this->option('queue'));
                     } elseif ($queue = config('document-vault.backfill.queue')) {
                         $job->onQueue((string) $queue);
                     }
-
                     dispatch($job);
+                    $dispatched++;
+                } catch (\Throwable $exception) {
+                    $failed++;
+                    $this->error("Failed to dispatch {$modelClass} #{$model->getKey()}: {$exception->getMessage()}");
                 }
-
-                $dispatched++;
             }
 
-            return $limit === null || $processed < $limit;
-        }, (new $modelClass)->getKeyName());
+            return $limit === null || $total < $limit;
+        }, $modelInstance->getKeyName());
 
-        if ($limit !== null && $limit === 0) {
-            $this->warn('The backfill limit is zero. No records were processed.');
+        $this->reportSummary($total, $archived, $skipped, $failed, $dispatched);
+        return $failed > 0 ? self::FAILURE : self::SUCCESS;
+    }
 
-            return self::SUCCESS;
-        }
-
-        $this->info("Document backfill complete: {$processed} matched, {$dispatched} dispatched.");
-
-        return self::SUCCESS;
+    private function reportSummary(int $total, int $archived, int $skipped, int $failed, int $dispatched): void
+    {
+        $this->info("Document backfill complete.");
+        $this->line("Total records found: {$total}");
+        $this->line("Successfully archived: {$archived}");
+        $this->line("Skipped identical content: {$skipped}");
+        $this->line("Failed: {$failed}");
+        $this->line("Dispatched to queue: {$dispatched}");
     }
 }

@@ -19,10 +19,11 @@ trait HasDocumentArchive
      * @param  array<string, mixed>  $snapshot  Point-in-time data describing the source record.
      * @param  array<string, mixed>  $metadata  Optional application-specific archive metadata.
      * @param  int|null  $userId  User responsible for generating the archive. The authenticated user is used when omitted.
+     * @param  bool  $forceRevision  Create a revision even when the contents match the latest revision.
      */
-    public function archive(string $contents, string $type, ?string $filename = null, array $snapshot = [], array $metadata = [], ?int $userId = null): DocumentVersion
+    public function archive(string $contents, string $type, ?string $filename = null, array $snapshot = [], array $metadata = [], ?int $userId = null, bool $forceRevision = false): DocumentVersion
     {
-        return DocumentVault::archive($this, $contents, $type, $filename, $snapshot, $metadata, $userId);
+        return DocumentVault::archive($this, $contents, $type, $filename, $snapshot, $metadata, $userId, $forceRevision);
     }
 
     /**
@@ -136,9 +137,9 @@ trait HasDocumentArchive
     }
 
     /** @deprecated Use archive() instead. */
-    public function archiveDocument(string $contents, string $type, ?string $filename = null, array $snapshot = [], array $metadata = [], ?int $userId = null): DocumentVersion
+    public function archiveDocument(string $contents, string $type, ?string $filename = null, array $snapshot = [], array $metadata = [], ?int $userId = null, bool $forceRevision = false): DocumentVersion
     {
-        return $this->archive($contents, $type, $filename, $snapshot, $metadata, $userId);
+        return $this->archive($contents, $type, $filename, $snapshot, $metadata, $userId, $forceRevision);
     }
 
     /** @deprecated Use latestArchive() instead. */

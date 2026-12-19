@@ -1,17 +1,15 @@
 # Eii Document Vault
 
-Secure document archiving, immutable revisions, encrypted-at-rest storage and controlled share links for Laravel.
-
-> Initial implementation scaffold. Review the security notes and run the test suite in your target application before production use. This release intentionally provides a small, framework-native core rather than a PDF generator or a Filament dependency.
+Secure document archiving for Laravel with immutable revisions, SHA-256 content checksums, encryption at rest and controlled share links.
 
 ## Requirements
 
 - PHP 8.2+
 - Laravel 11, 12 or 13
-- OpenSSL extension
+- OpenSSL
 - A private Laravel filesystem disk
 
-## Install
+## Installation
 
 ```bash
 composer require eii/laravel-document-vault
@@ -19,203 +17,135 @@ php artisan vendor:publish --tag=document-vault-config
 php artisan migrate
 ```
 
-Generate a dedicated 32-byte encryption key:
+Create a dedicated 32-byte encryption key and set it in the application environment:
 
 ```bash
 php -r "echo base64_encode(random_bytes(32)), PHP_EOL;"
 ```
 
-Set the result as `DOCUMENT_VAULT_KEY` in the application environment. Back it up securely. Losing this key makes encrypted archives unrecoverable. Do not commit it to source control and do not use a key that changes between deployments.
-
 ```dotenv
 DOCUMENT_VAULT_DISK=local
 DOCUMENT_VAULT_ENCRYPT=true
 DOCUMENT_VAULT_KEY=BASE64_ENCODED_32_BYTE_KEY
+DOCUMENT_VAULT_BACKFILL_CHUNK=100
 ```
 
-Ensure the configured disk is private and not exposed through a public symlink.
+Keep the disk private and do not expose it through a public symlink. Back up `DOCUMENT_VAULT_KEY`; losing it makes encrypted archives unrecoverable.
 
-## Optional model trait
+## DocumentService
+
+Create an application service that can generate the document and supply archive data:
+
+```php
+namespace App\Services;
+
+use App\Models\Invoice;
+use Eii\DocumentVault\Models\DocumentVersion;
+
+class InvoiceDocumentService
+{
+    public function contents(Invoice $invoice): string
+    {
+        // Generate and return the raw PDF or other document bytes.
+    }
+
+    public function filename(Invoice $invoice): string
+    {
+        return $invoice->invoice_number.'.pdf';
+    }
+
+    public function snapshot(Invoice $invoice): array
+    {
+        return $invoice->toArray();
+    }
+
+    public function metadata(Invoice $invoice): array
+    {
+        return ['invoice_number' => $invoice->invoice_number];
+    }
+
+    public function archive(Invoice $invoice, bool $forceRevision = false): DocumentVersion
+    {
+        return $invoice->archive(
+            contents: $this->contents($invoice),
+            type: 'invoice',
+            filename: $this->filename($invoice),
+            snapshot: $this->snapshot($invoice),
+            metadata: $this->metadata($invoice),
+            forceRevision: $forceRevision,
+        );
+    }
+}
+```
+
+The package does not generate PDF files itself. Preserve these public methods on existing services: `contents()`, `filename()`, `snapshot()` and `metadata()`.
+
+The default backfill service convention is:
+
+```text
+App\Models\Invoice  -> App\Services\InvoiceDocumentService
+```
+
+Use `--service=Vendor\Namespace\CustomDocumentService` to override the convention.
+
+Generate a starter service for an existing model:
+
+```bash
+php artisan document-vault:make-service "App\Models\Invoice"
+```
+
+This creates `app/Services/InvoiceDocumentService.php` with `contents()`,
+`filename()`, `snapshot()`, `metadata()` and `archive()` methods. The
+`contents()` method intentionally throws until you implement your own document
+generation. Existing files are not overwritten unless you explicitly pass
+`--force`.
+
+## Model integration
 
 ```php
 use Eii\DocumentVault\Concerns\HasDocumentArchive;
+use Illuminate\Database\Eloquent\Model;
 
 class Invoice extends Model
 {
     use HasDocumentArchive;
 }
-
-$version = $invoice->archive($pdfBinary, 'invoice', 'INV-2026-001.pdf');
-$latest = $invoice->latestArchive('invoice');
-$history = $invoice->archiveHistory('invoice');
 ```
 
-## Archive a document
-
-The package accepts the generated file contents. It does not generate PDFs itself.
+## Normal archival
 
 ```php
-use Eii\DocumentVault\Facades\DocumentVault;
-
-$version = DocumentVault::archive(
-    document: $invoice,             // Eloquent model
+$version = $invoice->archive(
     contents: $pdfBinary,
     type: 'invoice',
     filename: 'INV-2026-001.pdf',
-    snapshot: $invoiceSnapshot,
+    snapshot: $invoice->toArray(),
     metadata: ['currency' => 'JPY'],
 );
 ```
 
-The first stored revision is **R0**. Subsequent archives for the same model and document type become R1, R2, etc. Each revision is immutable. The archive operation is transaction-wrapped; applications should also use an idempotency strategy around business issuance events to prevent duplicate revisions from duplicate requests.
+The first revision is R0. Later revisions are R1, R2, and so on.
 
-## Soft deletion and cleanup
+### Duplicate detection
 
-The package soft-deletes `document_archives` and `document_versions`. Normal archive, history, revision and share queries exclude soft-deleted records.
+Before creating a revision, the package calculates `hash('sha256', $contents)` from the original unencrypted bytes and compares it with the latest revision using `hash_equals()`. Identical content returns the existing latest revision without writing another file or changing its timestamp or metadata.
 
-```php
-$invoice->softDeleteArchive('invoice');
-$invoice->softDeleteArchiveRevision('invoice', 1);
-```
-
-Soft deletion keeps files and database records until the host application runs an explicit purge. The package provides a purge method:
+Different content creates R1, R2, and subsequent revisions. This applies to normal application archival and backfill.
 
 ```php
-DocumentVault::purgeDeletedVersions(30);
+$newRevision = $invoice->archive(
+    contents: $pdfBinary,
+    type: 'invoice',
+    filename: 'INV-2026-001.pdf',
+    forceRevision: true,
+);
 ```
 
-The value is the retention period in days. Configure the schedule in the host application's `routes/console.php`:
+Use `forceRevision: true` only when an identical document must deliberately become a new revision. The default is `false`.
 
-```php
-Schedule::call(fn () => DocumentVault::purgeDeletedVersions(30))
-    ->daily()
-    ->name('purge-document-vault')
-    ->withoutOverlapping();
-```
+PDF generators can produce binary-different files for unchanged business data because of embedded timestamps or metadata. The package compares actual binary content; it does not normalize PDFs or replace binary comparison with snapshot or metadata comparison.
 
-## Immediate and queued permanent deletion
-
-Permanent deletion removes the stored files and vault database records. Use it
-instead of soft deletion when records must never be retained.
-
-```php
-$invoice->forceDeleteArchive('invoice');
-$invoice->forceDeleteArchiveRevision('invoice', 1);
-```
-
-Queue permanent deletion for larger archives or slower storage disks:
-
-```php
-$invoice->queueForceDeleteArchive('invoice');
-$invoice->queueForceDeleteArchiveRevision('invoice', 1);
-```
-
-Choose between the deletion strategies explicitly:
-
-- `softDelete...` retains files and records for later scheduled cleanup.
-- `forceDelete...` deletes files and records immediately.
-- `forceDelete...Queued` deletes files and records through the configured queue.
-
-## Backfill existing records
-
-The package provides a generic backfill command. It does not make assumptions
-about model status fields or document generation.
-
-Host applications must register a resolver for each model class:
-
-```php
-'backfill' => [
-    'chunk' => 100,
-    'queue' => 'document-vault',
-    'resolvers' => [
-        App\Models\Invoice::class => App\DocumentVault\InvoiceBackfillResolver::class,
-        App\Models\Quotation::class => App\DocumentVault\QuotationBackfillResolver::class,
-    ],
-],
-```
-
-A resolver implements `DocumentBackfillResolver`:
-
-```php
-use Eii\DocumentVault\Contracts\DocumentBackfillResolver;
-use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\Eloquent\Model;
-
-class InvoiceBackfillResolver implements DocumentBackfillResolver
-{
-    public function query(): Builder
-    {
-        return Invoice::query();
-    }
-
-    public function contents(Model $model): string
-    {
-        return Pdf::loadView('pdf.invoice', ['invoice' => $model])->output();
-    }
-
-    public function filename(Model $model): string
-    {
-        return $model->invoice_number.'.pdf';
-    }
-
-    public function snapshot(Model $model): array
-    {
-        return $model->toArray();
-    }
-
-    public function metadata(Model $model): array
-    {
-        return [
-            'invoice_number' => $model->invoice_number,
-        ];
-    }
-}
-```
-
-Run a backfill:
-
-```bash
-php artisan document-vault:backfill "App\Models\Invoice" invoice
-php artisan document-vault:backfill "App\Models\Invoice" invoice --id=123
-php artisan document-vault:backfill "App\Models\Invoice" invoice --chunk=100 --limit=500
-php artisan document-vault:backfill "App\Models\Invoice" invoice --dry-run
-php artisan document-vault:backfill "App\Models\Invoice" invoice --sync
-```
-
-Options:
-
-- `--id` processes one model.
-- `--chunk` controls each bounded database batch.
-- `--limit` caps the number of dispatched records.
-- `--queue` overrides the configured queue name.
-- `--dry-run` lists matching records without generating PDFs or dispatching jobs.
-- `--force` archives even if the PDF checksum matches the latest revision.
-- `--sync` generates and archives immediately instead of dispatching jobs.
-
-Backfills are queue-safe and checksum-safe. By default, a generated PDF is
-skipped when its filename, snapshot and metadata match the latest active
-revision. The generated SHA-256 checksum is still stored on every newly created
-revision. Add `--force` only when a new revision is explicitly required.
-
-## Generate a backfill resolver
-
-Create the resolver and its matching document service skeleton:
-
-```bash
-php artisan document-vault:make-resolver "App\Models\Invoice"
-```
-
-Create only the resolver:
-
-```bash
-php artisan document-vault:make-resolver "App\Models\Invoice" --resolver-only
-```
-
-The command creates files beneath `app/DocumentVault/Resolvers` and
-`app/Services`. It prints the `config/document-vault.php` resolver registration
-line and does not overwrite files that already exist.
-
-## Download / retrieve
+## Retrieving documents
 
 ```php
 $latest = DocumentVault::latest($invoice, 'invoice');
@@ -229,43 +159,107 @@ return response($latest->contents(), 200, [
 ]);
 ```
 
-Download filenames use the archived timestamp, not the time of download: `INV-2026-001_R0_20261216-232900.pdf`.
+Retrieved encrypted content is checked against the independently stored SHA-256 checksum. A missing file or corrupted/decrypted content causes integrity verification to fail.
 
-## Share a specific revision
+Download filenames retain the revision and generated timestamp:
+
+```text
+INV-2026-001_R0_20261219-204458.pdf
+```
+
+## Backfill existing records
+
+No resolver class or resolver configuration is required. The command resolves the model's application `DocumentService` and reuses its existing generation methods.
+
+```bash
+php artisan document-vault:backfill "App\Models\Invoice" invoice
+```
+
+Dry run:
+
+```bash
+php artisan document-vault:backfill "App\Models\Invoice" invoice --dry-run
+```
+
+One model:
+
+```bash
+php artisan document-vault:backfill "App\Models\Invoice" invoice --id=123
+```
+
+Limit and chunk size:
+
+```bash
+php artisan document-vault:backfill "App\Models\Invoice" invoice --limit=500 --chunk=100
+```
+
+Synchronous processing:
+
+```bash
+php artisan document-vault:backfill "App\Models\Invoice" invoice --sync
+```
+
+Queue processing:
+
+```bash
+php artisan document-vault:backfill "App\Models\Invoice" invoice --queue=document-vault
+```
+
+By default, backfill uses duplicate detection and does not create revisions for identical content. `--force` or `--force-revision` forces a revision.
+
+Running backfill repeatedly is safe: R0 is created once, unchanged content is skipped, and changed content creates R1, R2, and subsequent revisions.
+
+The command reports:
+
+- Total records found
+- Successfully archived
+- Identical content skipped
+- Failed
+- Dispatched to queue
+
+## Encryption
+
+AES-256-GCM encrypts document bytes at rest. The checksum is calculated before encryption and stored independently from the encrypted payload. `DocumentVersion::contents()` decrypts the payload and verifies it against the checksum.
+
+This package is suitable for ordinary PDFs and modest documents. Very large files require streaming encryption and are outside the initial implementation.
+
+## Sharing revisions
 
 ```php
 [$share, $plainToken] = DocumentVault::share($version, [
-    'password' => 'a-strong-client-password', // optional
-    'expires_in_days' => 7,                   // optional
-    'max_downloads' => 5,                     // optional
+    'password' => 'a-strong-client-password',
+    'expires_in_days' => 7,
+    'max_downloads' => 5,
     'allow_preview' => true,
     'allow_download' => true,
     'recipient' => 'client@example.com',
 ]);
 
-$url = $share->url($plainToken); // Store/send this URL now; only token hash is stored.
+$url = $share->url($plainToken);
 ```
 
-The share is pinned to the exact revision passed in. Revocation:
+Revocation:
 
 ```php
 $share->revoke();
 ```
 
-Public routes are registered under `/vault/share/{token}` by default. Override `share_route_prefix` and `share_middleware` in config. The password gate uses the Laravel session, so the default `web` middleware is required.
+Shares are pinned to an exact revision. Public routes use `/vault/share/{token}` by default. Configure `share_route_prefix`, `share_middleware` and password attempt limits in `config/document-vault.php`.
 
-## Security and production notes
+## Soft deletion and cleanup
 
-- AES-256-GCM authenticated encryption is used for files at rest. The configured key is a single application-managed key in this starter release; production deployments should put key material in a KMS/secret manager and plan key rotation before storing valuable records.
-- This initial version encrypts the complete file in memory. It is appropriate for ordinary PDFs and modest documents, not very large files. Add streaming authenticated chunk encryption before using it for large uploads.
-- Share URLs are bearer credentials. Anyone possessing the URL can attempt access; protect them accordingly. Passwords are hashed. Tokens are stored only as SHA-256 hashes.
-- Download limits are incremented atomically. Access logs record IP and user agent; update your privacy notice and retention policy accordingly.
-- The sample share page is intentionally plain. Add branding, accessibility and localization in the host application.
-- The package does not implement a browser PDF viewer. Preview serves the PDF inline; browser support varies.
-- The current key configuration is not a full envelope-encryption/KMS implementation. Do not claim end-to-end encryption: the application decrypts files to serve them.
-- Add application authorization policies around archive creation, history, share creation and revocation. Public share routes are separate from authenticated application routes.
-- A database transaction cannot roll back a filesystem write. For high reliability, add compensating cleanup or an outbox/job workflow for failed DB commits.
+```php
+$invoice->softDeleteArchive('invoice');
+$invoice->softDeleteArchiveRevision('invoice', 1);
 
-## Extending
+DocumentVault::purgeDeletedVersions(30);
+```
 
-The archive and version models are configurable in `config/document-vault.php`. The package intentionally has no Filament dependency; a separate `eii/filament-document-vault` integration can provide history tables, share actions and administration UI.
+Soft deletion retains files and database records until a purge is run. Permanent deletion is available through `forceDeleteArchive()`, `forceDeleteArchiveRevision()`, and their queued variants.
+
+## Production notes
+
+- Add application authorization for archive creation, history and sharing.
+- Share URLs are bearer credentials; password and download protections are additional controls.
+- Database transactions do not roll back filesystem writes. Unexpected storage/database failures may require compensating cleanup.
+- Concurrent archival is protected by document-specific database transactions and archive/revision unique constraints. Advisory locks are not assumed, so behavior depends on the host database's transaction/locking support.

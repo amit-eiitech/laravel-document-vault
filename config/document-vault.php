@@ -108,20 +108,13 @@ return [
     |
     | "chunk" controls how many model IDs are loaded into one bounded batch.
     | "queue" selects the queue used for each backfill job. When null, Laravel's
-    | configured default queue is used.
-    |
-    | "resolvers" maps an Eloquent model class to an application resolver that
-    | implements DocumentBackfillResolver. The resolver defines the model query,
-    | generated PDF contents, filename, snapshot and metadata.
+    | configured default queue is used. The command derives the matching
+    | App\Services\{ModelBasename}DocumentService class for each model.
     |
     */
     'backfill' => [
         'chunk' => (int) env('DOCUMENT_VAULT_BACKFILL_CHUNK', 100),
         'queue' => env('DOCUMENT_VAULT_BACKFILL_QUEUE'),
-        'resolvers' => [
-            // Add host application model/resolver pairs here.
-            // App\Models\Invoice::class => App\DocumentVault\Resolvers\InvoiceBackfillResolver::class,
-        ],
     ],
 
     /*
