@@ -1,0 +1,16 @@
+/vendor/
+/node_modules/
+/coverage/
+
+.phpunit.cache
+.phpunit.result.cache
+
+.env
+.env.*
+!.env.example
+
+*.log
+*.cache
+.DS_Store
+Thumbs.db
+modification-plan.md
