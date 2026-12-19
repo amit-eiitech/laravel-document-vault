@@ -4,6 +4,7 @@ namespace Eii\DocumentVault\Console\Commands;
 
 use Eii\DocumentVault\Jobs\BackfillArchivedDocument;
 use Illuminate\Console\Command;
+use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 
@@ -31,11 +32,13 @@ class BackfillDocumentsCommand extends Command
 
         if (! class_exists($modelClass)) {
             $this->error("Model class does not exist: {$modelClass}");
+
             return self::FAILURE;
         }
 
         if (! is_subclass_of($modelClass, Model::class)) {
             $this->error("{$modelClass} is not an Eloquent model.");
+
             return self::FAILURE;
         }
 
@@ -45,6 +48,7 @@ class BackfillDocumentsCommand extends Command
 
         if (! class_exists($serviceClass)) {
             $this->error("DocumentService class does not exist: {$serviceClass}");
+
             return self::FAILURE;
         }
 
@@ -52,6 +56,7 @@ class BackfillDocumentsCommand extends Command
             app($serviceClass);
         } catch (\Throwable $exception) {
             $this->error("Unable to resolve {$serviceClass}: {$exception->getMessage()}");
+
             return self::FAILURE;
         }
 
@@ -76,6 +81,7 @@ class BackfillDocumentsCommand extends Command
         if ($limit === 0) {
             $this->warn('The backfill limit is zero. No records were processed.');
             $this->reportSummary(0, 0, 0, 0, 0);
+
             return self::SUCCESS;
         }
 
@@ -90,7 +96,6 @@ class BackfillDocumentsCommand extends Command
             $documentType,
             $serviceClass,
             $forceRevision,
-            $modelInstance,
         ): bool {
             foreach ($models as $model) {
                 if ($limit !== null && $total >= $limit) {
@@ -101,6 +106,7 @@ class BackfillDocumentsCommand extends Command
 
                 if ($this->option('dry-run')) {
                     $this->line("DRY RUN: {$modelClass} #{$model->getKey()}");
+
                     continue;
                 }
 
@@ -114,18 +120,21 @@ class BackfillDocumentsCommand extends Command
 
                 if ($this->option('sync')) {
                     try {
-                        $result = dispatch_sync($job);
+                        // The sync queue does not return the job's handle() result.
+                        $result = app(Dispatcher::class)->dispatchNow($job);
                         if (($result['status'] ?? null) === 'skipped') {
                             $skipped++;
                         } elseif (($result['status'] ?? null) === 'archived') {
                             $archived++;
                         } else {
                             $failed++;
+                            $this->error("Failed {$modelClass} #{$model->getKey()}: Unexpected backfill result.");
                         }
                     } catch (\Throwable $exception) {
                         $failed++;
                         $this->error("Failed {$modelClass} #{$model->getKey()}: {$exception->getMessage()}");
                     }
+
                     continue;
                 }
 
@@ -147,12 +156,13 @@ class BackfillDocumentsCommand extends Command
         }, $modelInstance->getKeyName());
 
         $this->reportSummary($total, $archived, $skipped, $failed, $dispatched);
+
         return $failed > 0 ? self::FAILURE : self::SUCCESS;
     }
 
     private function reportSummary(int $total, int $archived, int $skipped, int $failed, int $dispatched): void
     {
-        $this->info("Document backfill complete.");
+        $this->info('Document backfill complete.');
         $this->line("Total records found: {$total}");
         $this->line("Successfully archived: {$archived}");
         $this->line("Skipped identical content: {$skipped}");
