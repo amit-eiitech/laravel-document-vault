@@ -1,52 +1,131 @@
 # Eii Document Vault
 
-Secure document archiving for Laravel with immutable revisions, SHA-256 content checksums, encryption at rest and controlled share links.
+Secure, versioned document archiving for Laravel. The package:
+
+- Creates immutable document revisions
+- Detects unchanged content with SHA-256 checksums
+- Encrypts document bytes at rest with AES-256-GCM
+- Supports snapshots and application-specific metadata
+- Provides password and download-limited share links
+- Includes tools for backfilling and deleting existing archives
+
+The package does not generate PDFs or other document formats. You can use it with invoices, contracts, quotations, certificates, reports, or any other document type your application produces.
 
 ## Requirements
 
-- PHP 8.2+
-- Laravel 11, 12 or 13
+- PHP 8.2 or newer
+- Laravel 11, 12, or 13
 - OpenSSL
 - A private Laravel filesystem disk
 
 ## Installation
 
+Install the package, publish its configuration, and run the migrations:
+
 ```bash
 composer require eii/laravel-document-vault
 php artisan vendor:publish --tag=document-vault-config
+php artisan vendor:publish --tag=document-vault-assets
 php artisan migrate
 ```
 
-Create a dedicated 32-byte encryption key and set it in the application environment:
+The share pages use the package's precompiled Tailwind stylesheet. Publishing the asset places it at `public/vendor/document-vault/document-vault.css`; the consuming application does not need Node.js, Vite, or Tailwind installed.
+
+## Configuration
+
+Create a dedicated 32-byte key. The following Bash command uses OpenSSL to generate a base64-encoded key:
+
+```bash
+openssl rand -base64 32
+```
+
+You can also generate the key with PHP:
 
 ```bash
 php -r "echo base64_encode(random_bytes(32)), PHP_EOL;"
 ```
 
+Add the key and storage settings to `.env`:
+
 ```dotenv
 DOCUMENT_VAULT_DISK=local
+DOCUMENT_VAULT_PATH=document-vault
 DOCUMENT_VAULT_ENCRYPT=true
-DOCUMENT_VAULT_KEY=BASE64_ENCODED_32_BYTE_KEY
+DOCUMENT_VAULT_KEY=<base64-encoded-32-byte-key>
 DOCUMENT_VAULT_BACKFILL_CHUNK=100
+DOCUMENT_VAULT_BACKFILL_QUEUE=
 ```
 
-Keep the disk private and do not expose it through a public symlink. Back up `DOCUMENT_VAULT_KEY`; losing it makes encrypted archives unrecoverable.
+Keep the disk private and do not expose it through a public filesystem symlink. Back up `DOCUMENT_VAULT_KEY` securely.
 
-## DocumentService
+Changing or losing this key makes existing encrypted revisions unreadable and unrecoverable. Use a stable, dedicated key rather than `APP_KEY`.
 
-Create an application service that can generate the document and supply archive data:
+`DOCUMENT_VAULT_BACKFILL_QUEUE` optionally names the queue used by `document-vault:backfill`. If it is empty, Laravel's configured default queue is used.
+
+## Integrate an Eloquent Model
+
+Add `HasDocumentArchive` to each model whose documents should be archived:
+
+```php
+use Eii\DocumentVault\Concerns\HasDocumentArchive;
+use Illuminate\Database\Eloquent\Model;
+
+class Invoice extends Model
+{
+    use HasDocumentArchive;
+}
+```
+
+The example below uses an invoice, but the package works in the same way for any Eloquent model and document type.
+
+## Create a DocumentService
+
+For a model named `Invoice`, run:
+
+```bash
+php artisan document-vault:make-service "App\Models\Invoice"
+```
+
+This creates `app/Services/InvoiceDocumentService.php`. The command:
+
+- Generates a class based on the model name
+- Adds `contents()`, `filename()`, `snapshot()`, `metadata()`, and `archive()` methods
+- Uses the model's document type in snake-case form, such as `invoice`
+- Leaves `contents()` as a deliberate `LogicException` until you implement generation
+
+To generate a service for a contract, quotation, or another model, replace `Invoice` and the model class:
+
+```bash
+php artisan document-vault:make-service "App\Models\Contract"
+```
+
+If the service file already exists, the command stops instead of overwriting it. Use `--force` when you intentionally want to replace the generated file:
+
+```bash
+php artisan document-vault:make-service "App\Models\Invoice" --force
+```
+
+`--force` here overwrites only the generated `DocumentService`. It is separate from revision and permanent-deletion options described later.
+
+### Implement Document Generation
+
+A `DocumentService` must implement the package's public generation methods. Invoice is only an example:
 
 ```php
 namespace App\Services;
 
 use App\Models\Invoice;
 use Eii\DocumentVault\Models\DocumentVersion;
+use LogicException;
 
 class InvoiceDocumentService
 {
     public function contents(Invoice $invoice): string
     {
-        // Generate and return the raw PDF or other document bytes.
+        // Generate PDF bytes with your existing PDF library or template engine.
+        // return $pdfGenerator->generate(...);
+
+        throw new LogicException('Implement document generation for Invoice.');
     }
 
     public function filename(Invoice $invoice): string
@@ -61,7 +140,10 @@ class InvoiceDocumentService
 
     public function metadata(Invoice $invoice): array
     {
-        return ['invoice_number' => $invoice->invoice_number];
+        return [
+            'invoice_number' => $invoice->invoice_number,
+            'currency' => $invoice->currency,
+        ];
     }
 
     public function archive(Invoice $invoice, bool $forceRevision = false): DocumentVersion
@@ -78,41 +160,17 @@ class InvoiceDocumentService
 }
 ```
 
-The package does not generate PDF files itself. Preserve these public methods on existing services: `contents()`, `filename()`, `snapshot()` and `metadata()`.
+Method responsibilities:
 
-The default backfill service convention is:
+- `contents()` returns the complete generated file as a string, including binary PDF bytes.
+- `filename()` returns the original filename stored with the revision.
+- `snapshot()` returns point-in-time model or application data.
+- `metadata()` returns searchable application-specific archive metadata.
+- `archive()` generates the document and creates the revision.
 
-```text
-App\Models\Invoice  -> App\Services\InvoiceDocumentService
-```
+## Create Revisions
 
-Use `--service=Vendor\Namespace\CustomDocumentService` to override the convention.
-
-Generate a starter service for an existing model:
-
-```bash
-php artisan document-vault:make-service "App\Models\Invoice"
-```
-
-This creates `app/Services/InvoiceDocumentService.php` with `contents()`,
-`filename()`, `snapshot()`, `metadata()` and `archive()` methods. The
-`contents()` method intentionally throws until you implement your own document
-generation. Existing files are not overwritten unless you explicitly pass
-`--force`.
-
-## Model integration
-
-```php
-use Eii\DocumentVault\Concerns\HasDocumentArchive;
-use Illuminate\Database\Eloquent\Model;
-
-class Invoice extends Model
-{
-    use HasDocumentArchive;
-}
-```
-
-## Normal archival
+Archive a document normally:
 
 ```php
 $version = $invoice->archive(
@@ -126,11 +184,11 @@ $version = $invoice->archive(
 
 The first revision is R0. Later revisions are R1, R2, and so on.
 
-### Duplicate detection
+### Duplicate Detection
 
-Before creating a revision, the package calculates `hash('sha256', $contents)` from the original unencrypted bytes and compares it with the latest revision using `hash_equals()`. Identical content returns the existing latest revision without writing another file or changing its timestamp or metadata.
+Before creating a revision, the package hashes the original unencrypted bytes and compares the SHA-256 value with the latest revision. If the content is identical, the latest revision is returned without writing a new file or changing the revision's timestamp or metadata.
 
-Different content creates R1, R2, and subsequent revisions. This applies to normal application archival and backfill.
+Use `forceRevision: true` only when you deliberately need to preserve an identical file as a new revision:
 
 ```php
 $newRevision = $invoice->archive(
@@ -141,13 +199,17 @@ $newRevision = $invoice->archive(
 );
 ```
 
-Use `forceRevision: true` only when an identical document must deliberately become a new revision. The default is `false`.
+The default is `false`.
 
-PDF generators can produce binary-different files for unchanged business data because of embedded timestamps or metadata. The package compares actual binary content; it does not normalize PDFs or replace binary comparison with snapshot or metadata comparison.
+PDF generators can produce binary-different files for unchanged business data when they embed timestamps or other metadata. The package compares actual binary content; it does not normalize PDFs or compare snapshots instead.
 
-## Retrieving documents
+## Retrieve Documents
+
+Retrieve the latest revision or an exact revision:
 
 ```php
+use Eii\DocumentVault\Facades\DocumentVault;
+
 $latest = DocumentVault::latest($invoice, 'invoice');
 $history = DocumentVault::history($invoice, 'invoice');
 $r0 = DocumentVault::revision($invoice, 'invoice', 0);
@@ -159,7 +221,7 @@ return response($latest->contents(), 200, [
 ]);
 ```
 
-Retrieved encrypted content is checked against the independently stored SHA-256 checksum. A missing file or corrupted/decrypted content causes integrity verification to fail.
+`contents()` decrypts the payload and verifies it against the stored SHA-256 checksum. A missing file or corrupted/decrypted content causes integrity verification to fail.
 
 Download filenames retain the revision and generated timestamp:
 
@@ -167,65 +229,112 @@ Download filenames retain the revision and generated timestamp:
 INV-2026-001_R0_20261219-204458.pdf
 ```
 
-## Backfill existing records
+## Backfill Existing Records
 
-No resolver class or resolver configuration is required. The command resolves the model's application `DocumentService` and reuses its existing generation methods.
+Use `document-vault:backfill` after adding the package or a new document type to archive records that already exist in the database.
+
+The command uses this convention by default:
+
+```text
+App\Models\Invoice       -> App\Services\InvoiceDocumentService
+App\Models\Contract      -> App\Services\ContractDocumentService
+```
+
+Use `--service` when the service class does not follow that convention:
+
+```bash
+php artisan document-vault:backfill "App\Models\Invoice" invoice \
+  --service="Vendor\Namespace\CustomInvoiceDocumentService"
+```
+
+### Backfill Invoice Records
+
+Invoice is an example; replace the model and type for any other document:
 
 ```bash
 php artisan document-vault:backfill "App\Models\Invoice" invoice
 ```
 
-Dry run:
+### Check the Result First
+
+Use `--dry-run` to list matching records without generating or archiving documents:
 
 ```bash
 php artisan document-vault:backfill "App\Models\Invoice" invoice --dry-run
 ```
 
-One model:
+Use it to confirm the model, document type, ID filter, and expected record count before a real run.
+
+### Backfill One Record
+
+Use `--id` to process a single model:
 
 ```bash
 php artisan document-vault:backfill "App\Models\Invoice" invoice --id=123
 ```
 
-Limit and chunk size:
+### Limit the Number of Records
+
+Use `--limit` to run a bounded batch and `--chunk` to control how many model IDs are loaded at once:
 
 ```bash
-php artisan document-vault:backfill "App\Models\Invoice" invoice --limit=500 --chunk=100
+php artisan document-vault:backfill "App\Models\Invoice" invoice \
+  --limit=500 \
+  --chunk=100
 ```
 
-Synchronous processing:
+### Process Synchronously
+
+Use `--sync` to generate and archive documents immediately, in the Artisan process:
 
 ```bash
 php artisan document-vault:backfill "App\Models\Invoice" invoice --sync
 ```
 
-Queue processing:
+This is useful for small datasets, debugging, or environments where queued jobs are unavailable.
+
+### Dispatch to a Queue
+
+By default, backfill dispatches jobs to Laravel's default queue. Specify a named queue with `--queue`:
 
 ```bash
-php artisan document-vault:backfill "App\Models\Invoice" invoice --queue=document-vault
+php artisan document-vault:backfill "App\Models\Invoice" invoice \
+  --queue=document-vault
 ```
 
-By default, backfill uses duplicate detection and does not create revisions for identical content. `--force` or `--force-revision` forces a revision.
+You can instead set `DOCUMENT_VAULT_BACKFILL_QUEUE=document-vault` in `.env`. Omit `--queue` and keep the environment setting empty to use Laravel's default queue.
 
-Running backfill repeatedly is safe: R0 is created once, unchanged content is skipped, and changed content creates R1, R2, and subsequent revisions.
+### Force a Revision During Backfill
 
-The command reports:
+By default, identical content is skipped.
 
-- Total records found
-- Successfully archived
-- Identical content skipped
-- Failed
-- Dispatched to queue
+Use `--force` or `--force-revision` only when identical content should create a new revision:
+
+```bash
+php artisan document-vault:backfill "App\Models\Invoice" invoice \
+  --force \
+  --sync
+```
+
+Running backfill repeatedly is safe:
+
+- R0 is created once for the first archived record
+- Identical content is skipped unless forcing revisions
+- Changed content creates R1, R2, and subsequent revisions
+
+The command reports total records found, archived records, identical content skipped, failures, and jobs dispatched.
 
 ## Encryption
 
-AES-256-GCM encrypts document bytes at rest. The checksum is calculated before encryption and stored independently from the encrypted payload. `DocumentVersion::contents()` decrypts the payload and verifies it against the checksum.
+AES-256-GCM encrypts document bytes at rest. The SHA-256 checksum is calculated before encryption and stored separately from the encrypted payload.
 
-This package is suitable for ordinary PDFs and modest documents. Very large files require streaming encryption and are outside the initial implementation.
+The package is suitable for ordinary PDFs and modest documents. Very large files require streaming encryption and are outside the initial implementation.
 
-## Sharing revisions
+## Share a Revision
 
 ```php
+use Eii\DocumentVault\Facades\DocumentVault;
+
 [$share, $plainToken] = DocumentVault::share($version, [
     'password' => 'a-strong-client-password',
     'expires_in_days' => 7,
@@ -238,15 +347,53 @@ This package is suitable for ordinary PDFs and modest documents. Very large file
 $url = $share->url($plainToken);
 ```
 
-Revocation:
+Revoke a share:
 
 ```php
 $share->revoke();
 ```
 
-Shares are pinned to an exact revision. Public routes use `/vault/share/{token}` by default. Configure `share_route_prefix`, `share_middleware` and password attempt limits in `config/document-vault.php`.
+Each share is pinned to an exact revision. Public routes use `/vault/share/{token}` by default. Configure `share_route_prefix`, `share_middleware`, and password attempt limits in `config/document-vault.php`.
 
-## Soft deletion and cleanup
+### Customize Share Pages
+
+The package provides standalone, responsive share and password pages, including their compiled CSS. Set page branding and theme in `config/document-vault.php`; these values are not environment-variable settings:
+
+```php
+'share_brand_name' => 'Acme Finance',
+'share_logo' => 'images/company-logo.svg',
+'share_favicon' => 'images/favicon.ico',
+'share_theme' => 'dark',
+```
+
+The brand name appears in the header on both pages and defaults to `Eii Document Vault` if unset or empty. The optional logo appears alongside it. `share_theme` accepts `dark` or `light` and defaults to `dark`. The theme is explicitly configured and does not follow the visitor's system preference.
+
+Logo and favicon paths are relative to the application's public directory, or can be absolute URLs. Set either value to `null` to omit it.
+
+To edit the package pages, publish them into the application:
+
+```bash
+php artisan vendor:publish --tag=document-vault-views
+```
+
+Laravel places the views in `resources/views/vendor/document-vault/`, where they override the package defaults. The default published views continue to load the package stylesheet; edit the published markup and styles as needed.
+
+To use completely custom Blade views instead, set the view names in `config/document-vault.php`:
+
+```php
+'share_views' => [
+    'shared' => 'my-share-pages.shared',
+    'password' => 'my-share-pages.password',
+],
+```
+
+These are Laravel view names, so the example refers to `resources/views/my-share-pages/shared.blade.php` and `password.blade.php`. The shared view receives `$share` and `$token`; the password view receives `$token` and Laravel's `$errors` bag. A custom password form must POST to `route('document-vault.share.unlock', ['token' => $token])` and include `@csrf`. Custom views control their own CSS; include the published package stylesheet or your own styles if desired.
+
+## Soft Deletion and Permanent Deletion
+
+### Soft Delete
+
+Soft deletion keeps files and database records available until a purge is run:
 
 ```php
 $invoice->softDeleteArchive('invoice');
@@ -255,11 +402,42 @@ $invoice->softDeleteArchiveRevision('invoice', 1);
 DocumentVault::purgeDeletedVersions(30);
 ```
 
-Soft deletion retains files and database records until a purge is run. Permanent deletion is available through `forceDeleteArchive()`, `forceDeleteArchiveRevision()`, and their queued variants.
+`purgeDeletedVersions(30)` removes deleted versions older than 30 days. Configure the retention period based on your application's recovery policy.
 
-## Production notes
+### Permanent Deletion
 
-- Add application authorization for archive creation, history and sharing.
-- Share URLs are bearer credentials; password and download protections are additional controls.
-- Database transactions do not roll back filesystem writes. Unexpected storage/database failures may require compensating cleanup.
-- Concurrent archival is protected by document-specific database transactions and archive/revision unique constraints. Advisory locks are not assumed, so behavior depends on the host database's transaction/locking support.
+Permanent deletion removes the stored file and vault database records. There are immediate and queued options for an entire archive or one revision:
+
+```php
+// Permanently delete the complete invoice archive and all revisions.
+$invoice->forceDeleteArchive('invoice');
+
+// Permanently delete only invoice revision R1.
+$invoice->forceDeleteArchiveRevision('invoice', 1);
+
+// Queue permanent deletion of the complete archive.
+$invoice->queueForceDeleteArchive('invoice');
+
+// Queue permanent deletion of only one revision.
+$invoice->queueForceDeleteArchiveRevision('invoice', 1);
+```
+
+You can also use the facade for the same operations:
+
+```php
+DocumentVault::forceDeleteArchive($invoice, 'invoice');
+DocumentVault::forceDeleteRevision($invoice, 'invoice', 1);
+DocumentVault::queueForceDeleteArchive($invoice, 'invoice');
+DocumentVault::queueForceDeleteRevision($invoice, 'invoice', 1);
+```
+
+The `forceDelete...()` methods run the deletion synchronously. The `queueForceDelete...()` methods dispatch a deletion job to Laravel's queue and return before the job completes.
+
+Permanent deletion is irreversible. Use it only when the document and all applicable legal, audit, and retention requirements permit removal.
+
+## Production Notes
+
+- Add application authorization for archive creation, history, retrieval, sharing, and deletion.
+- Share URLs are bearer credentials. Password and download protections provide additional controls.
+- Database transactions do not roll back filesystem writes. Unexpected storage or database failures may require compensating cleanup.
+- Concurrent archival is protected by document-specific database transactions and archive/revision unique constraints.

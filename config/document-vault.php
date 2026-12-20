@@ -101,6 +101,25 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Share Page Views and Branding
+    |--------------------------------------------------------------------------
+    |
+    | View names may point to package views or views provided by the host
+    | application. Branding paths may be relative to the public directory or
+    | absolute URLs. The theme may be "light" or "dark".
+    |
+    */
+    'share_views' => [
+        'shared' => 'document-vault::shared',
+        'password' => 'document-vault::password',
+    ],
+    'share_brand_name' => 'Document Vault',
+    'share_favicon' => null,
+    'share_logo' => null,
+    'share_theme' => 'dark',
+
+    /*
+    |--------------------------------------------------------------------------
     | Existing Record Backfill
     |--------------------------------------------------------------------------
     |

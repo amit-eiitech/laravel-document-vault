@@ -28,6 +28,8 @@ class DocumentVaultServiceProvider extends ServiceProvider
         }
 
         $this->publishes([__DIR__.'/../config/document-vault.php' => config_path('document-vault.php')], 'document-vault-config');
+        $this->publishes([__DIR__.'/../resources/views' => resource_path('views/vendor/document-vault')], 'document-vault-views');
+        $this->publishes([__DIR__.'/../resources/dist/document-vault.css' => public_path('vendor/document-vault/document-vault.css')], 'document-vault-assets');
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
         $this->loadViewsFrom(__DIR__.'/../resources/views', 'document-vault');
         $this->loadRoutesFrom(__DIR__.'/../routes/web.php');

@@ -18,9 +18,9 @@ class SharedDocumentController extends Controller
         if (! $share || ! $share->isAccessible()) abort(404);
         $this->log($share, 'view');
         if ($share->password_hash && ! $request->session()->get('document_vault_unlocked_'.$share->id)) {
-            return response()->view('document-vault::password', ['token' => $token]);
+            return response()->view(config('document-vault.share_views.password', 'document-vault::password'), ['token' => $token]);
         }
-        return response()->view('document-vault::shared', ['share' => $share, 'token' => $token]);
+        return response()->view(config('document-vault.share_views.shared', 'document-vault::shared'), ['share' => $share, 'token' => $token]);
     }
 
     public function unlock(Request $request, string $token)

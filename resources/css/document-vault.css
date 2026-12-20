@@ -1,0 +1,39 @@
+@import "tailwindcss" source(none);
+
+@source "../views";
+
+@theme inline {
+    --color-vault-primary: #7657FF;
+    --color-vault-primary-light: #927AFF;
+    --color-vault-primary-text: var(--vault-primary-text);
+    --color-vault-primary-ink: #171923;
+    --color-vault-bg: var(--vault-bg);
+    --color-vault-surface: var(--vault-surface);
+    --color-vault-text: var(--vault-text);
+    --color-vault-muted: var(--vault-muted);
+    --color-vault-border: var(--vault-border);
+    --color-vault-input: var(--vault-input);
+    --color-vault-danger: #E05260;
+}
+
+.vault-theme-light {
+    color-scheme: light;
+    --vault-bg: #F5F6FA;
+    --vault-surface: #FFFFFF;
+    --vault-text: #171923;
+    --vault-muted: #9295A3;
+    --vault-border: #E5E7EF;
+    --vault-input: #FFFFFF;
+    --vault-primary-text: #7657FF;
+}
+
+.vault-theme-dark {
+    color-scheme: dark;
+    --vault-bg: #111318;
+    --vault-surface: #1D2029;
+    --vault-text: #F5F6FA;
+    --vault-muted: #9295A3;
+    --vault-border: #303441;
+    --vault-input: #111318;
+    --vault-primary-text: #927AFF;
+}
