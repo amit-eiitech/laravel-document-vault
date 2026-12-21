@@ -1,4 +1,17 @@
-# Eii Document Vault
+<div align="center">
+  <img src="docs/images/eii-document-vault-banner.png" alt="Eii Document Vault" width="100%">
+</div>
+
+<div align="center">
+
+[![Latest Version](https://img.shields.io/packagist/v/eii/laravel-document-vault?style=flat-square&color=blue)](https://packagist.org/packages/eii/laravel-document-vault)
+[![Total Downloads](https://img.shields.io/packagist/dt/eii/laravel-document-vault?style=flat-square&color=success)](https://packagist.org/packages/eii/laravel-document-vault)
+[![License](https://img.shields.io/packagist/l/eii/laravel-document-vault?style=flat-square)](https://packagist.org/packages/eii/laravel-document-vault)
+![PHP 8.2+](https://img.shields.io/badge/PHP-8.2%2B-777BB4?style=flat-square&logo=php&logoColor=white)
+![Laravel 11-13](https://img.shields.io/badge/Laravel-11--13-FF2D20?style=flat-square&logo=laravel&logoColor=white)
+[![GitHub Stars](https://img.shields.io/github/stars/amit-eiitech/laravel-document-vault?style=flat-square)](https://github.com/amit-eiitech/laravel-document-vault)
+
+</div>
 
 Secure, versioned document archiving for Laravel. The package:
 
@@ -441,3 +454,21 @@ Permanent deletion is irreversible. Use it only when the document and all applic
 - Share URLs are bearer credentials. Password and download protections provide additional controls.
 - Database transactions do not roll back filesystem writes. Unexpected storage or database failures may require compensating cleanup.
 - Concurrent archival is protected by document-specific database transactions and archive/revision unique constraints.
+
+## Security
+
+Please review [`SECURITY.md`](SECURITY.md) for vulnerability reporting.
+
+## License
+
+This package is open-sourced software licensed under the [MIT License](LICENSE).
+
+---
+
+<img src="https://github.com/amit-eiitech.png" alt="Alt text" width="56">
+
+**Developed and maintained by [Amit Haldar](https://github.com/amit-eiitech)**
+
+From [Eii Tech Solutions](https://eiitechsolutions.com)
+
+If you find this package useful, consider giving it a ⭐ on [GitHub](https://github.com/amit-eiitech/laravel-document-vault)!
