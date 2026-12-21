@@ -39,7 +39,7 @@
                 <form method="post" action="{{ route('document-vault.share.unlock', ['token' => $token]) }}" class="mt-7">
                     @csrf
                     <label for="password" class="block text-sm font-medium text-vault-text/80">Password</label>
-                    <input id="password" name="password" type="password" required autocomplete="new-password" autofocus class="mt-2 block min-h-11 w-full rounded-lg border border-vault-border bg-vault-input px-3 py-2 text-base text-vault-text shadow-sm outline-none transition placeholder:text-vault-muted focus:border-vault-primary focus:ring-2 focus:ring-vault-primary/20">
+                    <input id="password" name="password" type="text" required autocomplete="off" autofocus class="mt-2 block min-h-11 w-full rounded-lg border border-vault-border bg-vault-input px-3 py-2 text-base text-vault-text shadow-sm outline-none transition placeholder:text-vault-muted focus:border-vault-primary focus:ring-2 focus:ring-vault-primary/20">
                     <button type="submit" class="mt-5 inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-vault-primary px-5 py-3 text-sm font-semibold text-white transition hover:bg-vault-primary-light hover:text-vault-primary-ink focus:outline-none focus:ring-2 focus:ring-vault-primary focus:ring-offset-2">
                         Continue to document
                     </button>
